@@ -4,26 +4,25 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-// A function is both a Symbol and the scope of its parameters/top-level locals.
+// A function is BOTH a named Symbol (in global scope) and a Scope
+// (containing parameters and top-level locals in its body).
 public final class FunctionSymbol extends Scope implements Symbol {
     private final String name;
     private final Type returnType;
     private final List<VariableSymbol> parameters = new ArrayList<>();
-
     public FunctionSymbol(String name, Type returnType, Scope parent) {
-        super(parent);
-        this.name = name;
-        this.returnType = returnType;
+        super(parent); this.name = name; this.returnType = returnType;
     }
-
     @Override public String getName() { return name; }
     @Override public Type getType() { return returnType; }
     public List<VariableSymbol> getParameters() {
         return Collections.unmodifiableList(parameters);
     }
-
-    // TODO: define in this function scope, then append to the ordered list.
+    // TODO: insert a parameter into THIS function scope, then append it to
+    // the ordered parameter list. Duplicate parameter => false.
     public boolean addParameter(VariableSymbol parameter) {
-        throw new UnsupportedOperationException("TODO: FunctionSymbol.addParameter");
+        if (!define(parameter)) return false;
+        parameters.add(parameter);
+        return true;
     }
 }

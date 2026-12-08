@@ -7,25 +7,29 @@ import java.util.Map;
 public class Scope {
     protected final Map<String, Symbol> symbols = new LinkedHashMap<>();
     private final Scope parent;
-
     public Scope(Scope parent) { this.parent = parent; }
     public Scope getParent() { return parent; }
     public Collection<Symbol> getLocalSymbols() {
         return Collections.unmodifiableCollection(symbols.values());
     }
-
-    // TODO: check only this scope; shadowing in child scopes is allowed.
+    // TODO: check ONLY current scope for a duplicate; permit shadowing.
     public boolean define(Symbol symbol) {
-        throw new UnsupportedOperationException("TODO: Scope.define");
+        if (symbols.containsKey(symbol.getName())) return false;
+        symbols.put(symbol.getName(), symbol);
+        return true;
     }
-
-    // TODO: look up only in this scope.
+    // TODO: current scope only.
     public Symbol resolveLocal(String name) {
-        throw new UnsupportedOperationException("TODO: Scope.resolveLocal");
+        return symbols.get(name);
     }
-
-    // TODO: search this scope, then parent scopes.
+    // TODO: current scope, then recursively parent; return null if missing.
     public Symbol resolve(String name) {
-        throw new UnsupportedOperationException("TODO: Scope.resolve");
+        Scope currentScope = this;
+        while (currentScope != null) {
+            Symbol symbol = currentScope.resolveLocal(name);
+            if (symbol != null) return symbol;
+            currentScope = currentScope.getParent();
+        }
+        return null;
     }
 }

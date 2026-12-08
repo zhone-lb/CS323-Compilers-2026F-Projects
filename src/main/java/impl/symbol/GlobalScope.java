@@ -7,19 +7,18 @@ import java.util.Map;
 
 public final class GlobalScope extends Scope {
     private final Map<String, StructType> structTypes = new LinkedHashMap<>();
-
     public GlobalScope() { super(null); }
     public Collection<StructType> getStructTypes() {
         return Collections.unmodifiableCollection(structTypes.values());
     }
-
-    // TODO: register a completed struct type; reject a duplicate name.
+    // TODO: register only completely defined structs; same name => false.
     public boolean defineStruct(StructType type) {
-        throw new UnsupportedOperationException("TODO: GlobalScope.defineStruct");
+        if (structTypes.containsKey(type.getName())) return false;
+        structTypes.put(type.getName(), type);
+        return true;
     }
-
-    // TODO: search only the global struct-type table.
+    // TODO: global type table ONLY (not Scope.resolve).
     public StructType resolveStruct(String name) {
-        throw new UnsupportedOperationException("TODO: GlobalScope.resolveStruct");
+        return structTypes.get(name);
     }
 }
