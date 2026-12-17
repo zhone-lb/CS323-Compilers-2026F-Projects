@@ -3,6 +3,12 @@ package impl;
 import generated.Splc;
 import impl.codegen.Address;
 import impl.codegen.Value;
+import impl.ir.IRBasicBlock;
+import impl.ir.IRFunction;
+import impl.ir.IRInstruction;
+import impl.ir.IRInstruction.Opcode;
+import impl.ir.IRInstruction.Predicate;
+import impl.ir.IRValue;
 import impl.symbol.FunctionSymbol;
 import impl.symbol.Symbol;
 import impl.symbol.VariableSymbol;
@@ -10,7 +16,12 @@ import impl.type.ArrayType;
 import impl.type.PrimitiveType;
 import impl.type.StructType;
 import impl.type.Type;
+import java.util.ArrayList;
 import java.util.List;
+
+import static impl.ir.IRType.Primitive.I1;
+import static impl.ir.IRType.Primitive.I32;
+import static impl.ir.IRType.Primitive.PTR;
 
 /**
  * Expression code generation for SPL.
@@ -55,9 +66,9 @@ final class ExpressionGenerator {
                 throw new IllegalStateException("indexing a non-array: " + ctx.getText());
             }
             Value index = emitValue(access.expression(1));
-            String elementPtr = gen.newTemp();
-            gen.emitInstr(elementPtr + " = getelementptr " + gen.llvmType(array)
-                    + ", ptr " + base.pointer + ", i32 0, i32 " + index.operand);
+            IRValue.Local elementPtr = gen.newTemp(PTR);
+            gen.emitInstr(new IRInstruction.Gep(elementPtr, gen.irType(array), base.pointer,
+                    List.of(IRValue.Constant.i32(0), index.operand)));
             return new Address(array.getElementType(), elementPtr);
         }
         if (ctx instanceof Splc.MemberExprContext member) {
@@ -75,9 +86,9 @@ final class ExpressionGenerator {
         String memberName = member.Identifier().getText();
         VariableSymbol field = struct.resolveMember(memberName);
         int index = struct.indexOfMember(memberName);
-        String fieldPtr = gen.newTemp();
-        gen.emitInstr(fieldPtr + " = getelementptr %struct." + struct.getName()
-                + ", ptr " + base.pointer + ", i32 0, i32 " + index);
+        IRValue.Local fieldPtr = gen.newTemp(PTR);
+        gen.emitInstr(new IRInstruction.Gep(fieldPtr, gen.irType(struct), base.pointer,
+                List.of(IRValue.Constant.i32(0), IRValue.Constant.i32(index))));
         return new Address(field.getType(), fieldPtr);
     }
 
@@ -100,9 +111,9 @@ final class ExpressionGenerator {
                 throw new IllegalStateException("indexing a non-array: " + ctx.getText());
             }
             Value index = emitValue(access.expression(1));
-            String elementPtr = gen.newTemp();
-            gen.emitInstr(elementPtr + " = getelementptr " + gen.llvmType(array)
-                    + ", ptr " + base.pointer + ", i32 0, i32 " + index.operand);
+            IRValue.Local elementPtr = gen.newTemp(PTR);
+            gen.emitInstr(new IRInstruction.Gep(elementPtr, gen.irType(array), base.pointer,
+                    List.of(IRValue.Constant.i32(0), index.operand)));
             return new Address(array.getElementType(), elementPtr);
         }
         if (ctx instanceof Splc.MemberExprContext member) {
@@ -117,10 +128,8 @@ final class ExpressionGenerator {
         if (!(value.type instanceof StructType)) {
             throw new IllegalStateException("expected a struct value: " + ctx.getText());
         }
-        String slot = gen.newTemp();
-        gen.emitAlloca(slot + " = alloca " + gen.llvmType(value.type));
-        gen.emitInstr("store " + gen.llvmType(value.type) + " " + value.operand
-                + ", ptr " + slot);
+        IRValue.Local slot = gen.emitAlloca(gen.irType(value.type));
+        gen.emitInstr(IRInstruction.store(value.operand, slot));
         return new Address(value.type, slot);
     }
 
@@ -129,9 +138,8 @@ final class ExpressionGenerator {
         if (address.type instanceof ArrayType) {
             throw new IllegalStateException("cannot load an array as a value");
         }
-        String temp = gen.newTemp();
-        gen.emitInstr(temp + " = load " + gen.llvmType(address.type)
-                + ", ptr " + address.pointer);
+        IRValue.Local temp = gen.newTemp(gen.irType(address.type));
+        gen.emitInstr(IRInstruction.load(temp, address.pointer));
         return new Value(address.type, temp);
     }
 
@@ -143,7 +151,7 @@ final class ExpressionGenerator {
     Value emitValue(Splc.ExpressionContext ctx) {
         if (ctx instanceof Splc.NumberExprContext number) {
             // Integer literal: use it directly as a constant operand.
-            return new Value(PrimitiveType.INT, number.Number().getText());
+            return new Value(PrimitiveType.INT, IRValue.Constant.i32(number.Number().getText()));
         }
         if (ctx instanceof Splc.VarExprContext
                 || ctx instanceof Splc.ArrayAccessExprContext
@@ -171,33 +179,33 @@ final class ExpressionGenerator {
             // a ^ b (right-associative), via runtime __spl_pow.
             Value left = emitValue(pow.expression(0));
             Value right = emitValue(pow.expression(1));
-            String temp = gen.newTemp();
-            gen.emitInstr(temp + " = call i32 @__spl_pow(i32 " + left.operand
-                    + ", i32 " + right.operand + ")");
+            IRValue.Local temp = gen.newTemp(I32);
+            gen.emitInstr(new IRInstruction.Call(temp, gen.irFunction("__spl_pow"),
+                    List.of(left.operand, right.operand)));
             return new Value(PrimitiveType.INT, temp);
         }
         if (ctx instanceof Splc.MulDivModExprContext mulDivMod) {
             // Multiply *, divide /, modulo %.
-            String op = mulDivMod.MUL() != null ? "mul"
-                    : mulDivMod.DIV() != null ? "sdiv" : "srem";
+            Opcode op = mulDivMod.MUL() != null ? Opcode.MUL
+                    : mulDivMod.DIV() != null ? Opcode.SDIV : Opcode.SREM;
             return emitBinaryInt(mulDivMod.expression(0), mulDivMod.expression(1), op);
         }
         if (ctx instanceof Splc.AddSubExprContext addSub) {
             // Add + / subtract -.
-            String op = addSub.PLUS() != null ? "add" : "sub";
+            Opcode op = addSub.PLUS() != null ? Opcode.ADD : Opcode.SUB;
             return emitBinaryInt(addSub.expression(0), addSub.expression(1), op);
         }
         if (ctx instanceof Splc.RelExprContext rel) {
             // Relational < <= > >=; zext the i1 result to i32 0/1.
-            String op = rel.LT() != null ? "slt"
-                    : rel.LE() != null ? "sle"
-                    : rel.GT() != null ? "sgt" : "sge";
+            Predicate op = rel.LT() != null ? Predicate.SLT
+                    : rel.LE() != null ? Predicate.SLE
+                    : rel.GT() != null ? Predicate.SGT : Predicate.SGE;
             return emitCompare(rel.expression(0), rel.expression(1), op);
         }
         if (ctx instanceof Splc.EqExprContext eq) {
             // Equality == / inequality !=; zext the i1 result to i32 0/1.
             return emitCompare(eq.expression(0), eq.expression(1),
-                    eq.EQ() != null ? "eq" : "ne");
+                    eq.EQ() != null ? Predicate.EQ : Predicate.NE);
         }
         if (ctx instanceof Splc.AndExprContext and) {
             // Logical AND &&: short-circuit evaluation.
@@ -211,23 +219,22 @@ final class ExpressionGenerator {
     }
 
     private Value emitBinaryInt(Splc.ExpressionContext leftCtx,
-                                Splc.ExpressionContext rightCtx, String op) {
+                                Splc.ExpressionContext rightCtx, Opcode op) {
         Value left = emitValue(leftCtx);
         Value right = emitValue(rightCtx);
-        String temp = gen.newTemp();
-        gen.emitInstr(temp + " = " + op + " i32 " + left.operand + ", " + right.operand);
+        IRValue.Local temp = gen.newTemp(I32);
+        gen.emitInstr(IRInstruction.binary(op, temp, left.operand, right.operand));
         return new Value(PrimitiveType.INT, temp);
     }
 
     private Value emitCompare(Splc.ExpressionContext leftCtx,
-                              Splc.ExpressionContext rightCtx, String op) {
+                              Splc.ExpressionContext rightCtx, Predicate op) {
         Value left = emitValue(leftCtx);
         Value right = emitValue(rightCtx);
-        String cmp = gen.newTemp();
-        gen.emitInstr(cmp + " = icmp " + op + " i32 "
-                + left.operand + ", " + right.operand);
-        String result = gen.newTemp();
-        gen.emitInstr(result + " = zext i1 " + cmp + " to i32");
+        IRValue.Local cmp = gen.newTemp(I1);
+        gen.emitInstr(new IRInstruction.Compare(cmp, op, left.operand, right.operand));
+        IRValue.Local result = gen.newTemp(I32);
+        gen.emitInstr(IRInstruction.zext(result, cmp));
         return new Value(PrimitiveType.INT, result);
     }
 
@@ -235,15 +242,17 @@ final class ExpressionGenerator {
         Value operand = emitValue(ctx.expression());
         if (ctx.PLUS() != null) return operand;
         if (ctx.MINUS() != null) {
-            String temp = gen.newTemp();
-            gen.emitInstr(temp + " = sub i32 0, " + operand.operand);
+            IRValue.Local temp = gen.newTemp(I32);
+            gen.emitInstr(IRInstruction.binary(Opcode.SUB, temp,
+                    IRValue.Constant.i32(0), operand.operand));
             return new Value(PrimitiveType.INT, temp);
         }
         // Logical NOT: 0/1 result.
-        String cmp = gen.newTemp();
-        gen.emitInstr(cmp + " = icmp eq i32 " + operand.operand + ", 0");
-        String result = gen.newTemp();
-        gen.emitInstr(result + " = zext i1 " + cmp + " to i32");
+        IRValue.Local cmp = gen.newTemp(I1);
+        gen.emitInstr(new IRInstruction.Compare(cmp, Predicate.EQ,
+                operand.operand, IRValue.Constant.i32(0)));
+        IRValue.Local result = gen.newTemp(I32);
+        gen.emitInstr(IRInstruction.zext(result, cmp));
         return new Value(PrimitiveType.INT, result);
     }
 
@@ -253,8 +262,7 @@ final class ExpressionGenerator {
             throw new IllegalStateException("array assignment is not allowed");
         }
         Value value = emitValue(ctx.expression(1));
-        gen.emitInstr("store " + gen.llvmType(target.type) + " " + value.operand
-                + ", ptr " + target.pointer);
+        gen.emitInstr(IRInstruction.store(value.operand, target.pointer));
         // The assignment expression evaluates to the stored value (a = b = c).
         return new Value(target.type, value.operand);
     }
@@ -265,23 +273,21 @@ final class ExpressionGenerator {
         if (symbol instanceof FunctionSymbol function) {
             List<Splc.ExpressionContext> args = ctx.argumentList() == null
                     ? List.of() : ctx.argumentList().expression();
-            StringBuilder callArgs = new StringBuilder();
+            List<IRValue> callArgs = new ArrayList<>();
             List<VariableSymbol> parameters = function.getParameters();
             for (int i = 0; i < args.size(); i++) {
-                if (callArgs.length() > 0) callArgs.append(", ");
                 Type parameterType = parameters.get(i).getType();
                 if (parameterType instanceof ArrayType) {
                     Address address = emitReadableAddress(args.get(i));
-                    callArgs.append("ptr ").append(address.pointer);
+                    callArgs.add(address.pointer);
                 } else {
                     Value value = emitValue(args.get(i));
-                    callArgs.append(gen.llvmType(parameterType)).append(' ')
-                            .append(value.operand);
+                    callArgs.add(value.operand);
                 }
             }
-            String temp = gen.newTemp();
-            gen.emitInstr(temp + " = call " + gen.llvmType(function.getType()) + " @"
-                    + name + "(" + callArgs + ")");
+            IRFunction callee = gen.irFunction(name);
+            IRValue.Local temp = gen.newTemp(callee.returnType());
+            gen.emitInstr(new IRInstruction.Call(temp, callee, callArgs));
             return new Value(function.getType(), temp);
         }
         return emitRuntimeCall(ctx, name);
@@ -290,7 +296,7 @@ final class ExpressionGenerator {
     private Value emitRuntimeCall(Splc.CallExprContext ctx, String name) {
         List<Splc.ExpressionContext> args = ctx.argumentList() == null
                 ? List.of() : ctx.argumentList().expression();
-        StringBuilder callArgs = new StringBuilder();
+        List<IRValue> callArgs = new ArrayList<>();
         int expected = switch (name) {
             case "read" -> 0;
             case "write" -> 1;
@@ -298,12 +304,11 @@ final class ExpressionGenerator {
             default -> throw new IllegalStateException("unknown function: " + name);
         };
         for (int i = 0; i < expected; i++) {
-            if (i > 0) callArgs.append(", ");
             Value value = emitValue(args.get(i));
-            callArgs.append("i32 ").append(value.operand);
+            callArgs.add(value.operand);
         }
-        String temp = gen.newTemp();
-        gen.emitInstr(temp + " = call i32 @" + name + "(" + callArgs + ")");
+        IRValue.Local temp = gen.newTemp(I32);
+        gen.emitInstr(new IRInstruction.Call(temp, gen.irFunction(name), callArgs));
         return new Value(PrimitiveType.INT, temp);
     }
 
@@ -314,44 +319,45 @@ final class ExpressionGenerator {
     private Value emitShortCircuit(Splc.ExpressionContext leftCtx,
                                    Splc.ExpressionContext rightCtx, boolean isAnd) {
         Value left = emitValue(leftCtx);
-        String leftBlock = gen.currentLlvmBlockLabel();
+        IRBasicBlock leftBlock = gen.currentLlvmBlock();
 
-        String cond = gen.newTemp();
-        gen.emitInstr(cond + " = icmp ne i32 " + left.operand + ", 0");
+        IRValue.Local cond = toI1(left);
 
-        String rhsLabel = gen.newLlvmLabel(isAnd ? "and.rhs" : "or.rhs");
-        String endLabel = gen.newLlvmLabel(isAnd ? "and.end" : "or.end");
+        IRBasicBlock rhsBlock = gen.newLlvmBlock(isAnd ? "and.rhs" : "or.rhs");
+        IRBasicBlock endBlock = gen.newLlvmBlock(isAnd ? "and.end" : "or.end");
         if (isAnd) {
-            gen.terminateLlvmBlock("br i1 " + cond + ", label %" + rhsLabel + ", label %" + endLabel);
+            gen.emitInstr(new IRInstruction.Branch(cond, rhsBlock, endBlock));
         } else {
-            gen.terminateLlvmBlock("br i1 " + cond + ", label %" + endLabel + ", label %" + rhsLabel);
+            gen.emitInstr(new IRInstruction.Branch(cond, endBlock, rhsBlock));
         }
 
-        gen.startLlvmBlock(rhsLabel);
+        gen.startLlvmBlock(rhsBlock);
         Value right = emitValue(rightCtx);
-        String rightBlock = gen.currentLlvmBlockLabel();
-        String rightBool = toBool(right);
-        gen.terminateLlvmBlock("br label %" + endLabel);
+        IRBasicBlock rightBlock = gen.currentLlvmBlock();
+        IRValue.Local rightBool = toBool(right);
+        gen.emitInstr(new IRInstruction.Branch(endBlock));
 
-        gen.startLlvmBlock(endLabel);
-        String result = gen.newTemp();
-        String shortValue = isAnd ? "0" : "1";
-        gen.emitInstr(result + " = phi i32 [ " + shortValue + ", %" + leftBlock
-                + " ], [ " + rightBool + ", %" + rightBlock + " ]");
+        gen.startLlvmBlock(endBlock);
+        IRValue.Local result = gen.newTemp(I32);
+        IRValue.Constant shortValue = IRValue.Constant.i32(isAnd ? 0 : 1);
+        gen.emitInstr(new IRInstruction.Phi(result, List.of(
+                new IRInstruction.Phi.Incoming(shortValue, leftBlock),
+                new IRInstruction.Phi.Incoming(rightBool, rightBlock))));
         return new Value(PrimitiveType.INT, result);
     }
 
     /** Converts an SPL i32 value into an LLVM i1 condition. */
-    String toI1(Value value) {
-        String cmp = gen.newTemp();
-        gen.emitInstr(cmp + " = icmp ne i32 " + value.operand + ", 0");
+    IRValue.Local toI1(Value value) {
+        IRValue.Local cmp = gen.newTemp(I1);
+        gen.emitInstr(new IRInstruction.Compare(cmp, Predicate.NE,
+                value.operand, IRValue.Constant.i32(0)));
         return cmp;
     }
 
-    private String toBool(Value value) {
-        String cmp = toI1(value);
-        String result = gen.newTemp();
-        gen.emitInstr(result + " = zext i1 " + cmp + " to i32");
+    private IRValue.Local toBool(Value value) {
+        IRValue.Local cmp = toI1(value);
+        IRValue.Local result = gen.newTemp(I32);
+        gen.emitInstr(IRInstruction.zext(result, cmp));
         return result;
     }
 }

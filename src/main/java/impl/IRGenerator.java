@@ -2,6 +2,13 @@ package impl;
 
 import generated.Splc;
 import generated.SplcBaseVisitor;
+import impl.ir.IRBasicBlock;
+import impl.ir.IRFunction;
+import impl.ir.IRInstruction;
+import impl.ir.IRModule;
+import impl.ir.IRPrinter;
+import impl.ir.IRType;
+import impl.ir.IRValue;
 import impl.symbol.FunctionSymbol;
 import impl.symbol.GlobalScope;
 import impl.symbol.Scope;
@@ -13,6 +20,9 @@ import impl.type.Type;
 import java.util.ArrayList;
 import java.util.List;
 
+import static impl.ir.IRType.Primitive.I32;
+import static impl.ir.IRType.Primitive.PTR;
+
 /**
  * SPL -> LLVM IR generator.
  *
@@ -21,8 +31,8 @@ import java.util.List;
  * control-flow translation lives in {@link StatementGenerator}.</p>
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
-    /** Whole LLVM module text. */
-    private final StringBuilder ir = new StringBuilder();
+    /** Whole module under construction. */
+    private IRModule module;
     /** Global symbols: globals, functions, struct types. */
     private GlobalScope globalScope = new GlobalScope();
     /** Innermost lexical scope currently being translated. */
@@ -32,86 +42,90 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     /** Statement/control-flow translator. */
     private final StatementGenerator statements = new StatementGenerator(this);
 
-    /** Instructions of the function currently being generated (after entry allocas). */
-    private StringBuilder currentBody;
-    /** Entry-block allocas collected while translating the current function. */
-    private StringBuilder currentAllocas;
-    /** Whether the current block already ended in br/ret. */
-    private boolean llvmBlockTerminated;
-    /** Label of the block currently being emitted. */
-    private String llvmBlockLabel = "entry";
-    /** Monotonic SSA temporary counter. */
-    private int tempId;
-    /** Monotonic control-flow label counter. */
-    private int labelId;
+    private IRFunction currentFunction;
+    private IRBasicBlock currentBlock;
+    /** Entry storage and parameter stores precede the ordinary function body. */
+    private int entryPrefixSize;
 
-    protected void emit(String line) {
-        ir.append(line).append('\n');
+    IRValue.Local newTemp(IRType type) {
+        return module.newTemp(type);
     }
 
-    String newTemp() {
-        return "%t" + tempId++;
+    IRValue.Local emitAlloca(IRType type) {
+        IRValue.Local slot = newTemp(PTR);
+        emitEntryInstr(new IRInstruction.Alloca(slot, type));
+        return slot;
     }
 
-    void emitAlloca(String line) {
-        if (currentAllocas == null) {
-            throw new IllegalStateException("alloca emitted outside a function");
+    private void emitEntryInstr(IRInstruction instruction) {
+        if (currentFunction == null) {
+            throw new IllegalStateException("entry instruction emitted outside a function");
         }
-        currentAllocas.append("  ").append(line).append('\n');
+        currentFunction.entry().insert(entryPrefixSize, instruction);
+        entryPrefixSize++;
     }
 
-    void emitInstr(String line) {
-        if (currentBody == null) {
+    void emitInstr(IRInstruction instruction) {
+        if (currentBlock == null) {
             throw new IllegalStateException("instruction emitted outside a function");
         }
-        if (llvmBlockTerminated) {
-            throw new IllegalStateException("instruction after terminator: " + line);
-        }
-        currentBody.append("  ").append(line).append('\n');
+        currentBlock.append(instruction);
     }
 
-    void terminateLlvmBlock(String line) {
-        emitInstr(line);
-        llvmBlockTerminated = true;
+    IRBasicBlock newLlvmBlock(String prefix) {
+        return module.newBlock(prefix);
     }
 
-    String newLlvmLabel(String prefix) {
-        return prefix + "." + labelId++;
-    }
-
-    String currentLlvmBlockLabel() {
-        return llvmBlockLabel;
+    IRBasicBlock currentLlvmBlock() {
+        return currentBlock;
     }
 
     boolean isLlvmBlockTerminated() {
-        return llvmBlockTerminated;
+        return currentBlock != null && currentBlock.terminator() != null;
     }
 
-    void startLlvmBlock(String label) {
-        currentBody.append(label).append(":\n");
-        llvmBlockLabel = label;
-        llvmBlockTerminated = false;
+    void startLlvmBlock(IRBasicBlock block) {
+        if (currentBlock != null && !isLlvmBlockTerminated()) {
+            throw new IllegalStateException("previous basic block has no terminator");
+        }
+        currentFunction.addBlock(block);
+        currentBlock = block;
     }
 
-    /** The ONLY required interface for the fixed framework. */
+    IRFunction irFunction(String name) {
+        return module.function(name);
+    }
+
+    /** The required interface for the fixed framework. */
     public String generate(Splc.ProgramContext tree) {
-        ir.setLength(0);
+        IRModule ir = generateModel(tree);
+        return IRPrinter.print(ir);
+    }
+
+    /** Build the module consumed by subsequent optimization passes. */
+    public IRModule generateModel(Splc.ProgramContext tree) {
+        module = new IRModule();
         globalScope = new GlobalScope();
         currentScope = globalScope;
-        currentBody = null;
-        currentAllocas = null;
-        llvmBlockTerminated = false;
-        llvmBlockLabel = "entry";
-        tempId = 0;
-        labelId = 0;
+        currentFunction = null;
+        currentBlock = null;
+        entryPrefixSize = 0;
 
         // Fixed runtime implemented in runtime/runtime.c.
-        emit("declare i32 @read()");
-        emit("declare i32 @write(i32)");
-        emit("declare i32 @__spl_pow(i32, i32)");
+        declareRuntime("read");
+        declareRuntime("write", I32);
+        declareRuntime("__spl_pow", I32, I32);
 
         visit(tree);
-        return ir.toString();
+        return module;
+    }
+
+    private void declareRuntime(String name, IRType... parameterTypes) {
+        List<IRValue.Local> parameters = new ArrayList<>();
+        for (int i = 0; i < parameterTypes.length; i++) {
+            parameters.add(new IRValue.Local(parameterTypes[i], "p" + i));
+        }
+        module.add(new IRFunction(name, I32, parameters, true));
     }
 
     public GlobalScope getGlobalScope() {
@@ -160,19 +174,19 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return type;
     }
 
-    /** Maps an SPL type to its LLVM IR spelling. */
-    String llvmType(Type type) {
-        if (type instanceof PrimitiveType) return "i32";
-        if (type instanceof StructType struct) return "%struct." + struct.getName();
+    /** Maps source-language types into the IR type system. */
+    IRType irType(Type type) {
+        if (type instanceof PrimitiveType) return I32;
+        if (type instanceof StructType struct) return new IRType.Struct(struct.getName());
         if (type instanceof ArrayType array) {
-            return "[" + array.getLength() + " x " + llvmType(array.getElementType()) + "]";
+            return new IRType.Array(array.getLength(), irType(array.getElementType()));
         }
         throw new IllegalArgumentException("unsupported SPL type: " + type);
     }
 
     /** Parameter type: SPL arrays are passed by address, everything else by value. */
-    String llvmParamType(Type type) {
-        return type instanceof ArrayType ? "ptr" : llvmType(type);
+    IRType irParamType(Type type) {
+        return type instanceof ArrayType ? PTR : irType(type);
     }
 
     // ------------------------------------------------------------------
@@ -189,7 +203,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         enterScope();
         try {
             for (Splc.StatementContext statement : ctx.statement()) {
-                if (llvmBlockTerminated) break; // unreachable after return / terminating if
+                if (isLlvmBlockTerminated()) break; // unreachable after return / terminating if
                 visit(statement);
             }
         } finally {
@@ -236,7 +250,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     public Void visitStructDef(Splc.StructDefContext ctx) {
         String name = ctx.Identifier().getText();
         StructType struct = new StructType(name);
-        StringBuilder fields = new StringBuilder();
+        List<IRType> fields = new ArrayList<>();
         boolean valid = true;
 
         for (Splc.FieldDefContext field : ctx.fieldDef()) {
@@ -248,13 +262,12 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
                 continue;
             }
             struct.defineMember(new VariableSymbol(fieldName, fieldType));
-            if (fields.length() > 0) fields.append(", ");
-            fields.append(llvmType(fieldType));
+            fields.add(irType(fieldType));
         }
 
         if (!valid || !globalScope.defineStruct(struct)) return null;
 
-        emit("%struct." + name + " = type { " + fields + " }");
+        module.add(new IRModule.StructDefinition(new IRType.Struct(name), fields));
         return null;
     }
 
@@ -266,9 +279,11 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         if (type == null) return null;
         VariableSymbol symbol = new VariableSymbol(name, type);
         if (!globalScope.define(symbol)) return null;
-        symbol.setLlvmStorage("@" + name);
+        IRValue.Global address = new IRValue.Global(name);
+        symbol.setLlvmStorage(address);
 
-        emit("@" + name + " = global " + llvmType(type) + " zeroinitializer");
+        module.add(new IRModule.GlobalVariable(address,
+                new IRValue.Constant(irType(type), "zeroinitializer")));
         return null;
     }
 
@@ -292,38 +307,35 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         }
         if (!globalScope.define(function)) return null;
 
-        // Emit the definition with an entry block. Allocas discovered while
-        // visiting the body are inserted directly after "entry:".
-        List<String> parameterNames = new ArrayList<>();
-        emit("define " + llvmType(returnType) + " @" + name
-                + "(" + parameterDecls(function, parameterNames) + ") {");
-        emit("entry:");
+        // Register the IR function before translating its body, including
+        // direct recursion. Entry allocas can be inserted as locals are found.
+        List<IRValue.Local> parameterValues = new ArrayList<>();
+        List<VariableSymbol> parameters = function.getParameters();
+        for (int i = 0; i < parameters.size(); i++) {
+            parameterValues.add(new IRValue.Local(irParamType(parameters.get(i).getType()),
+                    "p" + i));
+        }
+        IRFunction irFunction = new IRFunction(name, irType(returnType), parameterValues, false);
+        module.add(irFunction);
 
-        StringBuilder savedBody = currentBody;
-        StringBuilder savedAllocas = currentAllocas;
-        boolean savedTerminated = llvmBlockTerminated;
-        String savedBlock = llvmBlockLabel;
         Scope savedScope = currentScope;
-        currentBody = new StringBuilder();
-        currentAllocas = new StringBuilder();
-        llvmBlockTerminated = false;
-        llvmBlockLabel = "entry";
+        currentFunction = irFunction;
+        currentBlock = null;
+        entryPrefixSize = 0;
+        startLlvmBlock(new IRBasicBlock("entry"));
         currentScope = function;
         try {
             // Make non-array parameters addressable and mutable by copying them
             // into entry-block stack slots. Array parameters already hold an
             // address, so their storage is the incoming pointer.
-            List<VariableSymbol> parameters = function.getParameters();
             for (int i = 0; i < parameters.size(); i++) {
                 VariableSymbol parameter = parameters.get(i);
-                String valueName = parameterNames.get(i);
+                IRValue.Local value = parameterValues.get(i);
                 if (parameter.getType() instanceof ArrayType) {
-                    parameter.setLlvmStorage(valueName);
+                    parameter.setLlvmStorage(value);
                 } else {
-                    String slot = newTemp();
-                    emitAlloca(slot + " = alloca " + llvmType(parameter.getType()));
-                    emitAlloca("store " + llvmType(parameter.getType()) + " "
-                            + valueName + ", ptr " + slot);
+                    IRValue.Local slot = emitAlloca(irType(parameter.getType()));
+                    emitEntryInstr(IRInstruction.store(value, slot));
                     parameter.setLlvmStorage(slot);
                 }
             }
@@ -332,41 +344,24 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             // and top-level locals live together; nested { ... } blocks get child
             // scopes through visitBlock.
             for (Splc.StatementContext statement : ctx.block().statement()) {
-                if (llvmBlockTerminated) break; // unreachable after return / terminating if
+                if (isLlvmBlockTerminated()) break; // unreachable after return / terminating if
                 visit(statement);
             }
-            ir.append(currentAllocas);
-            ir.append(currentBody);
-            if (!llvmBlockTerminated) {
+            if (!isLlvmBlockTerminated()) {
                 // Fallback for a body with no explicit return on every path.
-                ir.append("  ret ").append(llvmType(returnType)).append(' ')
-                        .append(zeroValue(returnType)).append('\n');
+                emitInstr(IRInstruction.ret(zeroValue(returnType)));
             }
         } finally {
             currentScope = savedScope;
-            currentBody = savedBody;
-            currentAllocas = savedAllocas;
-            llvmBlockTerminated = savedTerminated;
-            llvmBlockLabel = savedBlock;
+            currentFunction = null;
+            currentBlock = null;
+            entryPrefixSize = 0;
         }
-        emit("}");
         return null;
     }
 
-    private String parameterDecls(FunctionSymbol function, List<String> names) {
-        StringBuilder decls = new StringBuilder();
-        int index = 0;
-        for (VariableSymbol parameter : function.getParameters()) {
-            if (decls.length() > 0) decls.append(", ");
-            String parameterName = "%p" + index++;
-            names.add(parameterName);
-            decls.append(llvmParamType(parameter.getType()))
-                    .append(' ').append(parameterName);
-        }
-        return decls.toString();
-    }
-
-    private static String zeroValue(Type type) {
-        return type instanceof PrimitiveType ? "0" : "zeroinitializer";
+    private IRValue.Constant zeroValue(Type type) {
+        return new IRValue.Constant(irType(type),
+                type instanceof PrimitiveType ? "0" : "zeroinitializer");
     }
 }

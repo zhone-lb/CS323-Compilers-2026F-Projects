@@ -2,6 +2,9 @@ package impl;
 
 import generated.Splc;
 import impl.codegen.Value;
+import impl.ir.IRBasicBlock;
+import impl.ir.IRInstruction;
+import impl.ir.IRValue;
 import impl.symbol.VariableSymbol;
 import impl.type.Type;
 
@@ -32,14 +35,12 @@ final class StatementGenerator {
         if (!gen.currentScope().define(symbol)) return;
 
         // All locals get a stack slot in the entry block.
-        String slot = gen.newTemp();
+        IRValue.Local slot = gen.emitAlloca(gen.irType(type));
         symbol.setLlvmStorage(slot);
-        gen.emitAlloca(slot + " = alloca " + gen.llvmType(type));
 
         if (def.ASSIGN() != null) {
             Value value = gen.expressions.emitValue(def.expression());
-            gen.emitInstr("store " + gen.llvmType(value.type) + " " + value.operand
-                    + ", ptr " + slot);
+            gen.emitInstr(IRInstruction.store(value.operand, slot));
         }
     }
 
@@ -61,31 +62,30 @@ final class StatementGenerator {
     void emitIfStmt(Splc.IfStmtContext ctx) {
         Splc.IfStatementContext stmt = ctx.ifStatement();
         Value conditionValue = gen.expressions.emitValue(stmt.expression());
-        String condition = gen.expressions.toI1(conditionValue);
+        IRValue.Local condition = gen.expressions.toI1(conditionValue);
 
-        String thenLabel = gen.newLlvmLabel("if.then");
-        String elseLabel = gen.newLlvmLabel("if.else");
-        String endLabel = gen.newLlvmLabel("if.end");
+        IRBasicBlock thenBlock = gen.newLlvmBlock("if.then");
+        IRBasicBlock elseBlock = gen.newLlvmBlock("if.else");
+        IRBasicBlock endBlock = gen.newLlvmBlock("if.end");
         boolean hasElse = stmt.block().size() > 1;
-        String falseLabel = hasElse ? elseLabel : endLabel;
+        IRBasicBlock falseBlock = hasElse ? elseBlock : endBlock;
 
-        gen.terminateLlvmBlock("br i1 " + condition + ", label %" + thenLabel
-                + ", label %" + falseLabel);
+        gen.emitInstr(new IRInstruction.Branch(condition, thenBlock, falseBlock));
 
-        gen.startLlvmBlock(thenLabel);
+        gen.startLlvmBlock(thenBlock);
         gen.visitBlock(stmt.block(0));
         boolean thenTerminated = gen.isLlvmBlockTerminated();
         if (!thenTerminated) {
-            gen.terminateLlvmBlock("br label %" + endLabel);
+            gen.emitInstr(new IRInstruction.Branch(endBlock));
         }
 
         boolean elseTerminated = false;
         if (hasElse) {
-            gen.startLlvmBlock(elseLabel);
+            gen.startLlvmBlock(elseBlock);
             gen.visitBlock(stmt.block(1));
             elseTerminated = gen.isLlvmBlockTerminated();
             if (!elseTerminated) {
-                gen.terminateLlvmBlock("br label %" + endLabel);
+                gen.emitInstr(new IRInstruction.Branch(endBlock));
             }
         }
 
@@ -94,7 +94,7 @@ final class StatementGenerator {
         // current block stays terminated so following statements are skipped.
         boolean needEnd = !hasElse || !thenTerminated || !elseTerminated;
         if (needEnd) {
-            gen.startLlvmBlock(endLabel);
+            gen.startLlvmBlock(endBlock);
         }
     }
 
@@ -110,31 +110,30 @@ final class StatementGenerator {
      */
     void emitWhileStmt(Splc.WhileStmtContext ctx) {
         Splc.WhileStatementContext stmt = ctx.whileStatement();
-        String condLabel = gen.newLlvmLabel("while.cond");
-        String bodyLabel = gen.newLlvmLabel("while.body");
-        String endLabel = gen.newLlvmLabel("while.end");
+        IRBasicBlock condBlock = gen.newLlvmBlock("while.cond");
+        IRBasicBlock bodyBlock = gen.newLlvmBlock("while.body");
+        IRBasicBlock endBlock = gen.newLlvmBlock("while.end");
 
-        gen.terminateLlvmBlock("br label %" + condLabel);
+        gen.emitInstr(new IRInstruction.Branch(condBlock));
 
-        gen.startLlvmBlock(condLabel);
+        gen.startLlvmBlock(condBlock);
         Value conditionValue = gen.expressions.emitValue(stmt.expression());
-        String condition = gen.expressions.toI1(conditionValue);
-        gen.terminateLlvmBlock("br i1 " + condition + ", label %" + bodyLabel
-                + ", label %" + endLabel);
+        IRValue.Local condition = gen.expressions.toI1(conditionValue);
+        gen.emitInstr(new IRInstruction.Branch(condition, bodyBlock, endBlock));
 
-        gen.startLlvmBlock(bodyLabel);
+        gen.startLlvmBlock(bodyBlock);
         gen.visitBlock(stmt.block());
         if (!gen.isLlvmBlockTerminated()) {
-            gen.terminateLlvmBlock("br label %" + condLabel);
+            gen.emitInstr(new IRInstruction.Branch(condBlock));
         }
 
-        gen.startLlvmBlock(endLabel);
+        gen.startLlvmBlock(endBlock);
     }
 
     /** return expr; — terminate the current block with ret. */
     void emitReturnStmt(Splc.ReturnStmtContext ctx) {
         Splc.ReturnStatementContext stmt = ctx.returnStatement();
         Value value = gen.expressions.emitValue(stmt.expression());
-        gen.terminateLlvmBlock("ret " + gen.llvmType(value.type) + " " + value.operand);
+        gen.emitInstr(IRInstruction.ret(value.operand));
     }
 }
