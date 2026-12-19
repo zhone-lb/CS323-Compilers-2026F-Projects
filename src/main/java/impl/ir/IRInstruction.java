@@ -5,12 +5,15 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
-/** A typed instruction with an optional SSA result and ordered value operands. */
+/**
+ * A typed instruction with an optional SSA result and ordered value operands.
+ */
 public class IRInstruction {
     public enum Opcode {
         ALLOCA, LOAD, STORE, GEP,
         ADD, SUB, MUL, SDIV, SREM,
-        ICMP, ZEXT, SEXT, CALL, PHI, BR, RET
+        ICMP, ZEXT, SEXT, CALL, PHI, BR, RET,
+        SHL, LSHR, ASHR, AND
     }
 
     public enum Predicate {
@@ -105,9 +108,9 @@ public class IRInstruction {
     }
 
     public static IRInstruction binary(Opcode opcode, IRValue.Local result,
-                                       IRValue left, IRValue right) {
+            IRValue left, IRValue right) {
         switch (opcode) {
-            case ADD, SUB, MUL, SDIV, SREM:
+            case ADD, SUB, MUL, SDIV, SREM, SHL, LSHR, ASHR, AND:
                 return new IRInstruction(opcode, result, List.of(left, right));
             default:
                 throw new IllegalArgumentException("not a binary opcode: " + opcode);
@@ -151,7 +154,7 @@ public class IRInstruction {
         private final IRType sourceType;
 
         public Gep(IRValue.Local result, IRType sourceType, IRValue base,
-                   List<IRValue> indices) {
+                List<IRValue> indices) {
             super(Opcode.GEP, result, withBase(base, indices));
             this.sourceType = sourceType;
         }
@@ -204,7 +207,8 @@ public class IRInstruction {
 
     /** The nth input value corresponds to the nth incoming block. */
     public static final class Phi extends IRInstruction {
-        public record Incoming(IRValue value, IRBasicBlock block) {}
+        public record Incoming(IRValue value, IRBasicBlock block) {
+        }
 
         private final List<IRBasicBlock> incomingBlocks = new ArrayList<>();
 
@@ -242,7 +246,9 @@ public class IRInstruction {
         }
     }
 
-    /** Unconditional or conditional branch, with direct references to target blocks. */
+    /**
+     * Unconditional or conditional branch, with direct references to target blocks.
+     */
     public static final class Branch extends IRInstruction {
         private final List<IRBasicBlock> targets;
 

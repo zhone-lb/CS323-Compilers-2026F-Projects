@@ -1,9 +1,12 @@
 package impl.ir;
 
+import static impl.ir.IRType.Primitive.I1;
 import static impl.ir.IRType.Primitive.I32;
 import static impl.ir.IRType.Primitive.PTR;
 
-/** A typed operand. Local SSA values have object identity within their function. */
+/**
+ * A typed operand. Local SSA values have object identity within their function.
+ */
 public sealed interface IRValue {
     IRType type();
 
@@ -35,6 +38,18 @@ public sealed interface IRValue {
 
         public static Constant i32(int value) {
             return i32(Integer.toString(value));
+        }
+
+        public static Constant i1(String literal) {
+            return new Constant(I1, literal);
+        }
+
+        public static Constant i1(int value) {
+            return new Constant(I1, value == 0 ? "false" : "true");
+        }
+
+        public static Constant i1(boolean bool) {
+            return new Constant(I1, bool ? "false" : "true");
         }
     }
 

@@ -6,7 +6,8 @@ import java.util.StringJoiner;
 
 /** Serializes an IR module to LLVM's textual syntax. */
 public final class IRPrinter {
-    private IRPrinter() {}
+    private IRPrinter() {
+    }
 
     public static String print(IRModule module) {
         StringBuilder out = new StringBuilder();
@@ -120,12 +121,22 @@ public final class IRPrinter {
                 }
             }
             case RET -> out.append("ret ").append(typedOperand(operands.get(0)));
+            case SHL -> out.append("shl ").append(typedOperand(operands.get(0))).append(", ")
+                    .append(typedOperand(operands.get(1)));
+            case LSHR -> out.append("lshr ").append(typedOperand(operands.get(0))).append(", ")
+                    .append(typedOperand(operands.get(1)));
+            case ASHR -> out.append("ashr ").append(typedOperand(operands.get(0))).append(", ")
+                    .append(typedOperand(operands.get(1)));
+            case AND -> out.append("and ").append(typedOperand(operands.get(0))).append(", ")
+                    .append(typedOperand(operands.get(1)));
         }
     }
 
     private static String type(IRType type) {
-        if (type instanceof IRType.Primitive primitive) return mnemonic(primitive);
-        if (type instanceof IRType.Struct struct) return "%struct." + struct.name();
+        if (type instanceof IRType.Primitive primitive)
+            return mnemonic(primitive);
+        if (type instanceof IRType.Struct struct)
+            return "%struct." + struct.name();
         if (type instanceof IRType.Array array) {
             return "[" + array.length() + " x " + type(array.elementType()) + "]";
         }
@@ -137,9 +148,12 @@ public final class IRPrinter {
     }
 
     private static String operand(IRValue value) {
-        if (value instanceof IRValue.Local local) return "%" + local.name();
-        if (value instanceof IRValue.Global global) return "@" + global.name();
-        if (value instanceof IRValue.Constant constant) return constant.literal();
+        if (value instanceof IRValue.Local local)
+            return "%" + local.name();
+        if (value instanceof IRValue.Global global)
+            return "@" + global.name();
+        if (value instanceof IRValue.Constant constant)
+            return constant.literal();
         throw new IllegalArgumentException("unsupported operand: " + value);
     }
 
