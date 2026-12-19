@@ -128,6 +128,9 @@ public final class IRPrinter {
                     .append(typedOperand(operands.get(1)));
             case AND -> out.append("and ").append(typedOperand(operands.get(0))).append(", ")
                     .append(typedOperand(operands.get(1)));
+            case TRUNC -> out.append("trunc ")
+                    .append(typedOperand(operands.get(0)))
+                    .append(" to ").append(type(result.type()));
         }
     }
 

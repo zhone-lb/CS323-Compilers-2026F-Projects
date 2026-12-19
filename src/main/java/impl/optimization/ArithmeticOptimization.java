@@ -123,6 +123,8 @@ public final class ArithmeticOptimization implements OptimizationPass {
                         return false;
                     return replaceByConstant(fn, block, ins, lc % rc);
                 }
+                if (rc != null)
+                    return foldRemByConstant(fn, block, ins, lhs, rc, module);
             }
             case ICMP -> {
                 if (lc != null && rc != null) {
@@ -169,53 +171,69 @@ public final class ArithmeticOptimization implements OptimizationPass {
                         IRValue.Constant.i32(shift))));
     }
 
-    /** 除法常量 c = odd * 2^shift 的强度削弱。 */
+    /** 除法常量 c = ±d：d==1、2 的幂、以及魔法数三条路径。 */
     private boolean foldDivByConstant(IRFunction fn, IRBasicBlock block,
             IRInstruction ins, IRValue lhs, int c,
             IRModule module) {
         if (c == 0 || c == Integer.MIN_VALUE)
-            return false; // 取反会溢出，保守跳过
+            return false;
         boolean negative = c < 0;
-        int n = Math.abs(c);
-        int shift = Integer.numberOfTrailingZeros(n);
-        int odd = n >> shift;
-        List<IRInstruction> news = new ArrayList<>();
-
-        if (odd == 1) {
-            if (shift == 0) { // c == -1（c==1 已被调用方处理）
-                if (!negative)
-                    return false;
-                return replaceByInstructions(fn, block, ins, List.of(
-                        IRInstruction.binary(Opcode.SUB, ins.result(),
-                                IRValue.Constant.i32(0), lhs)));
-            }
-            IRValue.Local q = negative ? module.newTemp(IRType.Primitive.I32)
-                    : ins.result();
-            emitSignedDivPow2(news, q, lhs, shift, module);
-            if (negative) {
-                news.add(IRInstruction.binary(Opcode.SUB, ins.result(),
-                        IRValue.Constant.i32(0), q));
-            }
-            return replaceByInstructions(fn, block, ins, news);
+        int d = Math.abs(c);
+        if (d == 1) { // c == -1；c==1 已被调用方处理
+            if (!negative)
+                return false;
+            return replaceByInstructions(fn, block, ins, List.of(
+                    IRInstruction.binary(Opcode.SUB, ins.result(),
+                            IRValue.Constant.i32(0), lhs)));
         }
 
-        if (shift == 0)
-            return false; // 纯奇数除数，留给后续 magic number 优化
-
-        // x / (odd * 2^shift) = (x / odd) / 2^shift（向零截断下成立）
-        IRValue.Local t = module.newTemp(IRType.Primitive.I32);
-        news.add(IRInstruction.binary(Opcode.SDIV, t, lhs, IRValue.Constant.i32(odd)));
+        List<IRInstruction> news = new ArrayList<>();
         IRValue.Local q = negative ? module.newTemp(IRType.Primitive.I32)
                 : ins.result();
-        emitSignedDivPow2(news, q, t, shift, module);
-        if (negative) {
+
+        if ((d & (d - 1)) == 0) { // 2 的幂
+            emitSignedDivPow2(news, q, lhs,
+                    Integer.numberOfTrailingZeros(d), module);
+        } else {
+            if (d > (1 << 30))
+                return false; // 保证 (1L << (32+l)) 不溢出
+            emitSignedDivMagic(news, q, lhs, d, module);
+        }
+
+        if (negative) { // x / -d = -(x / d)
             news.add(IRInstruction.binary(Opcode.SUB, ins.result(),
                     IRValue.Constant.i32(0), q));
         }
         return replaceByInstructions(fn, block, ins, news);
     }
 
-    /** 生成 trunc(x / 2^k)（k>0），最后一条结果写入 target。 */
+    /** srem 常量 c：r = x - trunc(x / |c|) * |c|（余数符号跟随被除数）。 */
+    private boolean foldRemByConstant(IRFunction fn, IRBasicBlock block,
+            IRInstruction ins, IRValue lhs, int c,
+            IRModule module) {
+        if (c == 0 || c == Integer.MIN_VALUE)
+            return false;
+        int d = Math.abs(c);
+        if (d == 1)
+            return replaceByConstant(fn, block, ins, 0);
+
+        List<IRInstruction> news = new ArrayList<>();
+        IRValue.Local q = module.newTemp(IRType.Primitive.I32);
+        if ((d & (d - 1)) == 0) {
+            emitSignedDivPow2(news, q, lhs,
+                    Integer.numberOfTrailingZeros(d), module);
+        } else {
+            if (d > (1 << 30))
+                return false;
+            emitSignedDivMagic(news, q, lhs, d, module);
+        }
+        IRValue.Local qd = module.newTemp(IRType.Primitive.I32);
+        news.add(IRInstruction.binary(Opcode.MUL, qd, q, IRValue.Constant.i32(d)));
+        news.add(IRInstruction.binary(Opcode.SUB, ins.result(), lhs, qd));
+        return replaceByInstructions(fn, block, ins, news);
+    }
+
+    /** 生成 trunc(x / 2^k)，最后一条结果写入 target。 */
     private void emitSignedDivPow2(List<IRInstruction> out, IRValue.Local target,
             IRValue x, int k, IRModule module) {
         IRValue.Local sign = module.newTemp(IRType.Primitive.I32);
@@ -228,6 +246,48 @@ public final class ArithmeticOptimization implements OptimizationPass {
         out.add(IRInstruction.binary(Opcode.ASHR, target, fixed, IRValue.Constant.i32(k)));
     }
 
+    /** 用魔法数生成 x / d（d>1、非 2 的幂、d≤2^30），最后一条写入 target。 */
+    private void emitSignedDivMagic(List<IRInstruction> out, IRValue.Local target,
+            IRValue x, int d, IRModule module) {
+        int l = 32 - Integer.numberOfLeadingZeros(d - 1); // ceil(log2 d)
+        long m = ((1L << (32 + l)) / d) + 1 - (1L << 32); // 0 <= m < 2^32
+
+        IRValue.Local sign = module.newTemp(IRType.Primitive.I32);
+        out.add(IRInstruction.binary(Opcode.ASHR, sign, x, IRValue.Constant.i32(31)));
+
+        IRValue.Local xored = module.newTemp(IRType.Primitive.I32);
+        out.add(IRInstruction.binary(Opcode.XOR, xored, x, sign));
+
+        IRValue.Local abs = module.newTemp(IRType.Primitive.I32);
+        out.add(IRInstruction.binary(Opcode.SUB, abs, xored, sign));
+
+        IRValue.Local n64 = module.newTemp(IRType.Primitive.I64);
+        out.add(IRInstruction.zext(n64, abs));
+
+        IRValue.Local prod = module.newTemp(IRType.Primitive.I64);
+        out.add(IRInstruction.binary(Opcode.MUL, prod, n64, i64(m)));
+
+        IRValue.Local hi = module.newTemp(IRType.Primitive.I64);
+        out.add(IRInstruction.binary(Opcode.LSHR, hi, prod, i64(32)));
+
+        IRValue.Local sum = module.newTemp(IRType.Primitive.I64);
+        out.add(IRInstruction.binary(Opcode.ADD, sum, n64, hi));
+
+        IRValue.Local q64 = module.newTemp(IRType.Primitive.I64);
+        out.add(IRInstruction.binary(Opcode.LSHR, q64, sum, i64(l)));
+
+        IRValue.Local qabs = module.newTemp(IRType.Primitive.I32);
+        out.add(IRInstruction.trunc(qabs, q64));
+
+        IRValue.Local q1 = module.newTemp(IRType.Primitive.I32);
+        out.add(IRInstruction.binary(Opcode.XOR, q1, qabs, sign));
+
+        out.add(IRInstruction.binary(Opcode.SUB, target, q1, sign));
+    }
+
+    private static IRValue.Constant i64(long v) {
+        return new IRValue.Constant(IRType.Primitive.I64, Long.toString(v));
+    }
     // ------------------------------------------------------------------
     // 多指令联合模式（def-use 链式匹配）
     // ------------------------------------------------------------------

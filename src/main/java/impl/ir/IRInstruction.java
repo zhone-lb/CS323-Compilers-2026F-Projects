@@ -13,6 +13,7 @@ public class IRInstruction {
         ALLOCA, LOAD, STORE, GEP,
         ADD, SUB, MUL, SDIV, SREM,
         ICMP, ZEXT, CALL, PHI, BR, RET,
+        XOR, TRUNC,
         SHL, LSHR, ASHR, AND
     }
 
@@ -87,7 +88,7 @@ public class IRInstruction {
     public static IRInstruction binary(Opcode opcode, IRValue.Local result,
             IRValue left, IRValue right) {
         switch (opcode) {
-            case ADD, SUB, MUL, SDIV, SREM, SHL, LSHR, ASHR, AND:
+            case ADD, SUB, MUL, SDIV, SREM, SHL, LSHR, ASHR, AND, XOR:
                 return new IRInstruction(opcode, result, List.of(left, right));
             default:
                 throw new IllegalArgumentException("not a binary opcode: " + opcode);
@@ -108,6 +109,10 @@ public class IRInstruction {
 
     public static IRInstruction ret(IRValue value) {
         return new IRInstruction(Opcode.RET, null, List.of(value));
+    }
+
+    public static IRInstruction trunc(IRValue.Local result, IRValue value) {
+        return new IRInstruction(Opcode.TRUNC, result, List.of(value));
     }
 
     public static final class Alloca extends IRInstruction {
