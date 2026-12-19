@@ -121,13 +121,15 @@ public final class IRPrinter {
             }
             case RET -> out.append("ret ").append(typedOperand(operands.get(0)));
             case SHL -> out.append("shl ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
+                    .append(operand(operands.get(1)));
             case LSHR -> out.append("lshr ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
+                    .append(operand(operands.get(1)));
             case ASHR -> out.append("ashr ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
+                    .append(operand(operands.get(1)));
             case AND -> out.append("and ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
+                    .append(operand(operands.get(1)));
+            case XOR -> out.append("xor ").append(typedOperand(operands.get(0))).append(", ")
+                    .append(operand(operands.get(1)));
             case TRUNC -> out.append("trunc ")
                     .append(typedOperand(operands.get(0)))
                     .append(" to ").append(type(result.type()));

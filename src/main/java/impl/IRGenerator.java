@@ -9,6 +9,9 @@ import impl.ir.IRModule;
 import impl.ir.IRPrinter;
 import impl.ir.IRType;
 import impl.ir.IRValue;
+import impl.optimization.ArithmeticOptimization;
+import impl.optimization.MemoryOptimization;
+import impl.optimization.OptimizationPass;
 import impl.symbol.FunctionSymbol;
 import impl.symbol.GlobalScope;
 import impl.symbol.Scope;
@@ -99,6 +102,18 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     /** The required interface for the fixed framework. */
     public String generate(Splc.ProgramContext tree) {
         IRModule ir = generateModel(tree);
+        List<OptimizationPass> passes = List.of(
+                new MemoryOptimization(),
+                new ArithmeticOptimization());
+        boolean changed;
+        int rounds = 0;
+        do {
+            changed = false;
+            for (OptimizationPass pass : passes) {
+                changed |= pass.run(ir);
+            }
+            rounds++;
+        } while (changed && rounds < 32);
         return IRPrinter.print(ir);
     }
 
