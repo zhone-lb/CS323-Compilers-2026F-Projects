@@ -49,7 +49,7 @@ public sealed interface IRValue {
         }
 
         public static Constant i1(boolean bool) {
-            return new Constant(I1, bool ? "false" : "true");
+            return new Constant(I1, bool ? "true" : "false");
         }
     }
 

@@ -53,7 +53,8 @@ public final class MemoryOptimization implements OptimizationPass {
                     available.keySet().removeIf(k -> mayAlias(k, address, allocas));
                 }
                 case CALL -> {
-                    available.keySet().removeIf(addr -> !allocas.contains(addr));
+                    // A call may read any escaped stack object as well as globals.
+                    available.clear();
                 }
 
                 default -> {
@@ -91,9 +92,8 @@ public final class MemoryOptimization implements OptimizationPass {
                     }
                 }
                 case CALL -> {
-                    // 调用可能改全局/数组；局部标量 alloca 的地址无法传给调用（SPL 无取地址），
-                    // 所以可保留 alloca 对应的缓存项，其余保守清掉。
-                    available.keySet().removeIf(addr -> !allocas.contains(addr));
+                    // Arrays and struct fields can escape through derived pointers.
+                    available.clear();
                 }
                 default -> {
                     /* 纯计算及其它指令不影响 available */ }

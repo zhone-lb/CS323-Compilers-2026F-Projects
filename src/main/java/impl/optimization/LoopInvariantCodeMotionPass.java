@@ -71,7 +71,7 @@ public final class LoopInvariantCodeMotionPass implements OptimizationPass {
     private static boolean canSpeculate(IRInstruction instruction, Set<IRValue> localSlots,
                                         Set<IRValue> writtenSlots) {
         return switch (instruction.opcode()) {
-            case ADD, SUB, MUL, ICMP, ZEXT, SEXT, GEP -> true;
+            case ADD, SUB, MUL, SHL, LSHR, ASHR, AND, ICMP, ZEXT, SEXT, GEP -> true;
             case SDIV, SREM -> {
                 // Signed division by zero or MIN_VALUE / -1 must not be
                 // introduced when the original loop would execute zero times.

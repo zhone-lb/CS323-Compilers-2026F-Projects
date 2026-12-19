@@ -79,7 +79,7 @@ public final class IRPrinter {
                     out.append(", ").append(typedOperand(index));
                 }
             }
-            case ADD, SUB, MUL, SDIV, SREM -> out.append(mnemonic(instruction.opcode()))
+            case ADD, SUB, MUL, SDIV, SREM, SHL, LSHR, ASHR, AND -> out.append(mnemonic(instruction.opcode()))
                     .append(' ').append(typedOperand(operands.get(0))).append(", ")
                     .append(operand(operands.get(1)));
             case ICMP -> {
@@ -121,14 +121,6 @@ public final class IRPrinter {
                 }
             }
             case RET -> out.append("ret ").append(typedOperand(operands.get(0)));
-            case SHL -> out.append("shl ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
-            case LSHR -> out.append("lshr ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
-            case ASHR -> out.append("ashr ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
-            case AND -> out.append("and ").append(typedOperand(operands.get(0))).append(", ")
-                    .append(typedOperand(operands.get(1)));
         }
     }
 

@@ -30,8 +30,8 @@ public final class CommonSubexpressionEliminationPass implements OptimizationPas
             List<IRValue> operands = instruction.operands();
             Object detail = null;
             switch (instruction.opcode()) {
-                case ADD, MUL -> operands = orderedPair(operands, operandOrder);
-                case SUB, SDIV, SREM, ZEXT, SEXT -> { }
+                case ADD, MUL, AND -> operands = orderedPair(operands, operandOrder);
+                case SUB, SDIV, SREM, SHL, LSHR, ASHR, ZEXT, SEXT -> { }
                 case GEP -> detail = ((IRInstruction.Gep) instruction).sourceType();
                 case ICMP -> {
                     IRInstruction.Predicate predicate = ((IRInstruction.Compare) instruction).predicate();

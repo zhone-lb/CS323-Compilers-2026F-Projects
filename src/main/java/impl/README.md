@@ -33,9 +33,15 @@ LLVM IR String
 public String generate(Splc.ProgramContext tree) {
     IRModule ir = generateModel(tree);
     new Mem2RegPass().run(ir);
+    MemoryOptimization memory = new MemoryOptimization();
+    ArithmeticOptimization arithmetic = new ArithmeticOptimization();
+    memory.run(ir);
+    arithmetic.run(ir);
     new LoopInvariantCodeMotionPass().run(ir);
     new LoopUnrollingPass().run(ir);
     List<OptimizationPass> passes = List.of(
+            memory,
+            arithmetic,
             new CommonSubexpressionEliminationPass(),
             new RedundancyControlFlowPass());
     boolean changed;
@@ -99,7 +105,7 @@ SSA 值（包括函数参数）使用 `IRValue.Local` 的对象身份进行引�
 
 | 指令类别 | 构建方式 / 特有信息 |
 | --- | --- |
-| 算术（`ADD/SUB/MUL/SDIV/SREM`） | `IRInstruction.binary(opcode, result, left, right)` |
+| 算术与位运算（`ADD/SUB/MUL/SDIV/SREM/SHL/LSHR/ASHR/AND`） | `IRInstruction.binary(opcode, result, left, right)` |
 | 内存（`LOAD/STORE`） | `load(result, address)`、`store(value, address)` |
 | `ALLOCA` | `new IRInstruction.Alloca(result, allocatedType)` |
 | `GEP` | `new IRInstruction.Gep(result, sourceType, base, indices)` |
@@ -128,6 +134,9 @@ public interface OptimizationPass {
 
 [Mem2RegPass](optimization/Mem2RegPass.java) 已实现入口块中非逃逸 `i32` 存储槽的 SSA 提升，覆盖局部 int 与值传递 int 参数。它通过支配边界迭代插入必要的 Phi，沿支配树维护每个槽的 SSA 值栈，最终批量替换 Load 的使用并删除对应的 Alloca/Store/Load。未初始化路径使用 `undef`，不可达前驱也按实际 CFG 边补齐 Phi 输入。
 
+- [ArithmeticOptimization](optimization/ArithmeticOptimization.java) 实现常量折叠、代数化简、常量乘除法的强度削弱、算术链合并与布尔转换化简。
+- [MemoryOptimization](optimization/MemoryOptimization.java) 实现基本块内 Load/Store 转发、冗余 Load 和无效 Store 消除。函数调用处保守清空内存缓存，以处理通过数组或结构体成员传递的派生地址。
+
 当前 C 部分包含两个可独立执行的 Pass。
 
 - [CommonSubexpressionEliminationPass](optimization/CommonSubexpressionEliminationPass.java) 实现基本块内 CSE。表达式键利用稳定的值编号统一交换律操作数的顺序，并将 `sgt`、`sge` 比较分别映射为交换操作数后的 `slt`、`sle`。键包含操作码、类型、操作数及比较谓词或 GEP 源类型。重复计算复用先前的 SSA 结果，并在遍历结束后批量修复跨基本块引用。
@@ -138,7 +147,7 @@ public interface OptimizationPass {
 - [LoopInvariantCodeMotionPass](optimization/LoopInvariantCodeMotionPass.java) 基于自然循环与支配关系识别循环范围，按操作数依赖关系反复外提可安全提前执行的指令。对于入口块中地址不逃逸的 `i32` 存储槽，如果整个循环没有写入该槽，也允许外提其 load。
 - [LoopUnrollingPass](optimization/LoopUnrollingPass.java) 支持具有独立 preheader、单基本块循环体及单位步长的 SSA 计数循环。Mem2Reg 负责将局部归纳变量转换为循环头的 Phi，展开时通过 SSA 值映射维护迭代状态。默认展开 4 次，使用 `i64` 判断一组迭代是否全部满足原条件，组结束后回到原循环处理余数。循环次数静态可知且较小时相应缩小展开因子，循环体中的数组、全局变量等内存访问通过通用指令复制保留。
 
-当前先执行 Mem2Reg，再执行 LICM 和一次循环展开，最后重复运行 CSE 和 CFG 清理直至稳定。算术优化也可以在循环 Pass 前完成，并利用展开后的基础优化继续清理冗余。
+当前先执行 Mem2Reg、MemoryOptimization 和 ArithmeticOptimization，再执行 LICM 和一次循环展开，最后重复运行内存优化、算术优化、CSE 和 CFG 清理直至稳定。
 
 函数遍历时应跳过外部声明（如 `read`、`write`、`__spl_pow`），它们没有基本块。
 
@@ -225,12 +234,14 @@ opt-19 -passes=verify -disable-output /tmp/project6.ll
 
 建议每个 Pass 使用小型 SPL 或直接构造的 IR Model 验证独立功能，并在流水线集成后检查公开样例与自建边界样例的运行结果。IR 验证检查结构和类型合法性，程序输出对比用于验证语义。项目评分依据最终可执行程序的 CPU Time。
 
-Mem2Reg、C 部分与循环优化的独立回归测试可在构建后运行。
+各优化模块的独立回归测试可在构建后运行。
 
 ```bash
 mkdir -p target/test-classes
 javac --release 17 -cp target/project.jar -d target/test-classes \
     src/test/java/impl/optimization/*.java
+java -cp target/test-classes:target/project.jar \
+    impl.optimization.ArithmeticMemoryOptimizationTest
 java -cp target/test-classes:target/project.jar \
     impl.optimization.Mem2RegPassTest
 java -cp target/test-classes:target/project.jar \
