@@ -13,7 +13,7 @@
 | [symbol/](symbol/) | SPL 符号表、词法作用域、变量和函数 |
 | [type/](type/) | SPL 的 int、数组和结构体类型 |
 | [ir/](ir/) | LLVM IR 的结构化表示、修改接口及文本序列化 |
-| `optimization/` | 建议放置各优化 Pass 和按需实现的 Analysis |
+| [optimization/](optimization/) | 优化 Pass 接口与实现，后续可加入按需实现的 Analysis |
 
 ```text
 SPL 源程序
@@ -21,7 +21,7 @@ SPL 源程序
 Splc.ProgramContext
     ↓ IRGenerator.generateModel()
 IRModule
-    ↓ Optimization Passes（待接入，可依次原地修改 IRModule）
+    ↓ Optimization Passes（依次原地修改 IRModule）
 IRModule
     ↓ IRPrinter.print()
 LLVM IR String
@@ -32,6 +32,19 @@ LLVM IR String
 ```java
 public String generate(Splc.ProgramContext tree) {
     IRModule ir = generateModel(tree);
+    new Mem2RegPass().run(ir);
+    new LoopInvariantCodeMotionPass().run(ir);
+    new LoopUnrollingPass().run(ir);
+    List<OptimizationPass> passes = List.of(
+            new CommonSubexpressionEliminationPass(),
+            new RedundancyControlFlowPass());
+    boolean changed;
+    do {
+        changed = false;
+        for (OptimizationPass pass : passes) {
+            changed |= pass.run(ir);
+        }
+    } while (changed);
     return IRPrinter.print(ir);
 }
 ```
@@ -91,7 +104,7 @@ SSA 值（包括函数参数）使用 `IRValue.Local` 的对象身份进行引�
 | `ALLOCA` | `new IRInstruction.Alloca(result, allocatedType)` |
 | `GEP` | `new IRInstruction.Gep(result, sourceType, base, indices)` |
 | `ICMP` | `new IRInstruction.Compare(result, predicate, left, right)` |
-| `ZEXT` | `IRInstruction.zext(result, value)` |
+| `ZEXT/SEXT` | `IRInstruction.zext(result, value)`、`IRInstruction.sext(result, value)` |
 | `CALL` | `new IRInstruction.Call(result, callee, arguments)`，直接引用目标 `IRFunction` |
 | `PHI` | `new IRInstruction.Phi(result, incoming)`，输入值与前驱块一一配对 |
 | `BR` | `new IRInstruction.Branch(target)` 或 `Branch(condition, trueTarget, falseTarget)` |
@@ -103,7 +116,7 @@ SSA 值（包括函数参数）使用 `IRValue.Local` 的对象身份进行引�
 
 ### 3.1 接入约定
 
-建议在 `impl.optimization` 包中为各优化建立独立的 Java 类，并约定统一接口，例如：
+在 `impl.optimization` 包中为各优化建立独立的 Java 类，并实现统一的 [OptimizationPass](optimization/OptimizationPass.java) 接口。
 
 ```java
 public interface OptimizationPass {
@@ -111,7 +124,21 @@ public interface OptimizationPass {
 }
 ```
 
-建议返回值表示本轮是否修改了 Module，便于后续组织迭代优化。该接口与 Pass 流水线目前属于待接入设计；现有 Model 已提供直接操作所需的数据结构与 API。
+返回值表示本轮是否修改了 Module，便于组织迭代优化。
+
+[Mem2RegPass](optimization/Mem2RegPass.java) 已实现入口块中非逃逸 `i32` 存储槽的 SSA 提升，覆盖局部 int 与值传递 int 参数。它通过支配边界迭代插入必要的 Phi，沿支配树维护每个槽的 SSA 值栈，最终批量替换 Load 的使用并删除对应的 Alloca/Store/Load。未初始化路径使用 `undef`，不可达前驱也按实际 CFG 边补齐 Phi 输入。
+
+当前 C 部分包含两个可独立执行的 Pass。
+
+- [CommonSubexpressionEliminationPass](optimization/CommonSubexpressionEliminationPass.java) 实现基本块内 CSE。表达式键利用稳定的值编号统一交换律操作数的顺序，并将 `sgt`、`sge` 比较分别映射为交换操作数后的 `slt`、`sle`。键包含操作码、类型、操作数及比较谓词或 GEP 源类型。重复计算复用先前的 SSA 结果，并在遍历结束后批量修复跨基本块引用。
+- [RedundancyControlFlowPass](optimization/RedundancyControlFlowPass.java) 实现 DCE、常量分支消除、不可达基本块消除、Phi 化简和基本块合并，保留可达的内存访问和可能有副作用的调用。
+
+循环相关优化也已接入流水线。
+
+- [LoopInvariantCodeMotionPass](optimization/LoopInvariantCodeMotionPass.java) 基于自然循环与支配关系识别循环范围，按操作数依赖关系反复外提可安全提前执行的指令。对于入口块中地址不逃逸的 `i32` 存储槽，如果整个循环没有写入该槽，也允许外提其 load。
+- [LoopUnrollingPass](optimization/LoopUnrollingPass.java) 支持具有独立 preheader、单基本块循环体及单位步长的 SSA 计数循环。Mem2Reg 负责将局部归纳变量转换为循环头的 Phi，展开时通过 SSA 值映射维护迭代状态。默认展开 4 次，使用 `i64` 判断一组迭代是否全部满足原条件，组结束后回到原循环处理余数。循环次数静态可知且较小时相应缩小展开因子，循环体中的数组、全局变量等内存访问通过通用指令复制保留。
+
+当前先执行 Mem2Reg，再执行 LICM 和一次循环展开，最后重复运行 CSE 和 CFG 清理直至稳定。算术优化也可以在循环 Pass 前完成，并利用展开后的基础优化继续清理冗余。
 
 函数遍历时应跳过外部声明（如 `read`、`write`、`__spl_pow`），它们没有基本块。
 
@@ -134,15 +161,18 @@ for (IRFunction function : module.functions()) {
 | `IRFunction` | `definitionOf(value)` | 查找产生 SSA 值的指令 |
 | `IRFunction` | `usersOf(value)` | 查询使用该值的指令 |
 | `IRFunction` | `replaceUses(oldValue, newValue)` | 替换函数中所有对应的值引用 |
-| `IRFunction` | `addBlock(block)`、`removeBlock(block)` | 增删基本块 |
+| `IRFunction` | `addBlock(block)`、`insertBlock(index, block)`、`removeBlock(block)` | 增删基本块 |
 | `IRBasicBlock` | `instructions()`、`terminator()`、`parent()` | 查询块的指令及所属函数 |
 | `IRBasicBlock` | `successors()`、`predecessors()` | 查询当前 CFG |
 | `IRBasicBlock` | `append(inst)`、`insert(index, inst)`、`remove(inst)` | 增删和移动指令 |
 | `IRInstruction` | `result()`、`operands()`、`parent()`、`opcode()` | 匹配指令及查询值 |
 | `IRInstruction` | `setOperand(index, value)`、`replaceOperand(old, new)` | 替换操作数，要求类型一致 |
+| `IRInstruction` | `canCopy()`、`copy(result, operands)` | 复制直线代码指令，用于展开时分配新结果并重新映射操作数 |
 | `IRInstruction` | `isTerminator()`、`hasSideEffects()`、`mayReadMemory()`、`mayWriteMemory()` | 初步判断控制流和内存副作用 |
 | `IRInstruction.Branch` | `targets()`、`setTarget(index, block)` | 查询和调整跳转目标 |
 | `IRInstruction.Phi` | `incoming()`、`addIncoming(value, block)`、`setIncomingBlock(index, block)`、`removeIncoming(index)` | 维护 Phi 的输入值与前驱关系 |
+| `DominatorTree` | `reversePostorder()`、`isReachable(block)`、`predecessors(block)` | 查询可达 CFG |
+| `DominatorTree` | `immediateDominator(block)`、`children(block)`、`dominates(a, b)`、`frontier(block)` | 查询支配关系、支配树及支配边界 |
 
 `definitionOf()` 在参数、常量和全局变量等没有本函数定义指令的值上返回 `null`。Def-Use 和 CFG 前驱目前通过扫描当前对象按需计算，可以直接反映修改后的 IR。分析规模扩大后，可按需为单个函数建立索引。
 
@@ -166,13 +196,15 @@ inst.parent().remove(inst);
 - 调整分支目标或删除基本块时，需要同步修改受影响的 Phi 输入、移除对被删值或块的引用，并维护 SSA 支配关系。`removeBlock()` 只负责解除所属关系，相关 CFG 和 Phi 修改由 Pass 完成。
 - 移动指令时，先调用原基本块的 `remove(inst)`，再在目标基本块调用 `insert(index, inst)`。该指令结果对象可以继续被原有使用者引用。
 - `hasSideEffects()` 保守保留所有调用、写内存和终结指令。`mayReadMemory()` 识别 load 与 call，`mayWriteMemory()` 识别 store 与 call。内存优化时还需考虑地址别名；外提指令时还需确认移动后不会引入非法访问、除零等原本未执行的计算。
-- 局部变量当前仍通过入口块 `alloca` 和后续 load/store 实现。Mem2Reg 应优先处理直接 load/store 的局部 `i32` 存储槽，并在控制流汇合处按需插入 Phi。
+- 基础生成器通过入口块 `alloca` 和后续 load/store 表示局部变量。Mem2Reg 提升符合条件的 `i32` 存储槽，数组、结构体及地址逃逸的变量继续使用内存表示。
 
 ### 3.5 如何扩展 Model
 
 Model 保存程序事实，例如操作数、指令类型、分支目标。支配树、支配边界、循环集合、活跃变量和别名结果等分析信息可以在独立 Analysis 类中按需计算。修改 CFG 或操作数后，重新构建受影响的分析索引。
 
-如果某个 Pass 需要基础生成器之外的新指令，例如常量除法优化使用的移位、符号扩展或截断，可以逐步增加 `IRInstruction.Opcode`、相应的构造接口和 `IRPrinter.printInstruction()` 分支，并同步检查类型及副作用语义。当前 `I64` 类型已支持序列化，具体的新算术或转换指令仍需扩展。
+[DominatorTree](optimization/DominatorTree.java) 由 Mem2Reg 和循环分析共同使用。通过 `new DominatorTree(function)` 从当前 CFG 完整构建可达块、直接支配者、支配树子节点及支配边界，每个分析对象对应创建时的 CFG 快照。修改分支或基本块后，通过创建新的分析对象查询最新信息。
+
+如果某个 Pass 需要基础生成器之外的新指令，例如常量除法优化使用的移位或截断，可以逐步增加 `IRInstruction.Opcode`、相应的构造接口和 `IRPrinter.printInstruction()` 分支，并同步检查类型及副作用语义。当前已支持 `I64` 与 `SEXT`，用于循环展开的边界判断。
 
 ## 4. 验证方式
 
@@ -192,5 +224,19 @@ opt-19 -passes=verify -disable-output /tmp/project6.ll
 ```
 
 建议每个 Pass 使用小型 SPL 或直接构造的 IR Model 验证独立功能，并在流水线集成后检查公开样例与自建边界样例的运行结果。IR 验证检查结构和类型合法性，程序输出对比用于验证语义。项目评分依据最终可执行程序的 CPU Time。
+
+Mem2Reg、C 部分与循环优化的独立回归测试可在构建后运行。
+
+```bash
+mkdir -p target/test-classes
+javac --release 17 -cp target/project.jar -d target/test-classes \
+    src/test/java/impl/optimization/*.java
+java -cp target/test-classes:target/project.jar \
+    impl.optimization.Mem2RegPassTest
+java -cp target/test-classes:target/project.jar \
+    impl.optimization.RedundancyControlFlowPassTest
+java -cp target/test-classes:target/project.jar \
+    impl.optimization.LoopOptimizationPassTest
+```
 
 各成员的优化方向与实施优先级见 [Project 6 编译优化方案](../../../../project6-optimization-plan.md)。

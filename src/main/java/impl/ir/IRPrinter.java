@@ -87,7 +87,8 @@ public final class IRPrinter {
                         .append(typedOperand(operands.get(0))).append(", ")
                         .append(operand(operands.get(1)));
             }
-            case ZEXT -> out.append("zext ").append(typedOperand(operands.get(0)))
+            case ZEXT, SEXT -> out.append(mnemonic(instruction.opcode())).append(' ')
+                    .append(typedOperand(operands.get(0)))
                     .append(" to ").append(type(result.type()));
             case CALL -> {
                 IRInstruction.Call call = (IRInstruction.Call) instruction;

@@ -10,7 +10,7 @@ public class IRInstruction {
     public enum Opcode {
         ALLOCA, LOAD, STORE, GEP,
         ADD, SUB, MUL, SDIV, SREM,
-        ICMP, ZEXT, CALL, PHI, BR, RET
+        ICMP, ZEXT, SEXT, CALL, PHI, BR, RET
     }
 
     public enum Predicate {
@@ -81,6 +81,29 @@ public class IRInstruction {
         return opcode == Opcode.STORE || opcode == Opcode.CALL;
     }
 
+    /** Whether the instruction can be copied into another straight-line region. */
+    public boolean canCopy() {
+        return !isTerminator() && (getClass() == IRInstruction.class
+                || this instanceof Gep || this instanceof Compare || this instanceof Call);
+    }
+
+    /** Copy an instruction with fresh result and remapped operands. */
+    public IRInstruction copy(IRValue.Local result, List<IRValue> operands) {
+        if (!canCopy()) {
+            throw new IllegalStateException("cannot copy instruction: " + opcode);
+        }
+        if (this instanceof Gep gep) {
+            return new Gep(result, gep.sourceType(), operands.get(0), operands.subList(1, operands.size()));
+        }
+        if (this instanceof Compare compare) {
+            return new Compare(result, compare.predicate(), operands.get(0), operands.get(1));
+        }
+        if (this instanceof Call call) {
+            return new Call(result, call.callee(), operands);
+        }
+        return new IRInstruction(opcode, result, operands);
+    }
+
     public static IRInstruction binary(Opcode opcode, IRValue.Local result,
                                        IRValue left, IRValue right) {
         switch (opcode) {
@@ -101,6 +124,10 @@ public class IRInstruction {
 
     public static IRInstruction zext(IRValue.Local result, IRValue value) {
         return new IRInstruction(Opcode.ZEXT, result, List.of(value));
+    }
+
+    public static IRInstruction sext(IRValue.Local result, IRValue value) {
+        return new IRInstruction(Opcode.SEXT, result, List.of(value));
     }
 
     public static IRInstruction ret(IRValue value) {

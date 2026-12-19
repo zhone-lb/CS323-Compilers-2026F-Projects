@@ -45,10 +45,14 @@ public final class IRFunction implements IRModule.Item {
     }
 
     public void addBlock(IRBasicBlock block) {
+        insertBlock(blocks.size(), block);
+    }
+
+    public void insertBlock(int index, IRBasicBlock block) {
         if (declaration || block.parent() != null) {
             throw new IllegalStateException("cannot add basic block to function " + name);
         }
-        blocks.add(block);
+        blocks.add(index, block);
         block.setParent(this);
     }
 

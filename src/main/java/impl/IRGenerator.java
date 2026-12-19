@@ -9,6 +9,12 @@ import impl.ir.IRModule;
 import impl.ir.IRPrinter;
 import impl.ir.IRType;
 import impl.ir.IRValue;
+import impl.optimization.CommonSubexpressionEliminationPass;
+import impl.optimization.LoopInvariantCodeMotionPass;
+import impl.optimization.LoopUnrollingPass;
+import impl.optimization.Mem2RegPass;
+import impl.optimization.OptimizationPass;
+import impl.optimization.RedundancyControlFlowPass;
 import impl.symbol.FunctionSymbol;
 import impl.symbol.GlobalScope;
 import impl.symbol.Scope;
@@ -99,6 +105,19 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     /** The required interface for the fixed framework. */
     public String generate(Splc.ProgramContext tree) {
         IRModule ir = generateModel(tree);
+        new Mem2RegPass().run(ir);
+        new LoopInvariantCodeMotionPass().run(ir);
+        new LoopUnrollingPass().run(ir);
+        List<OptimizationPass> passes = List.of(
+                new CommonSubexpressionEliminationPass(),
+                new RedundancyControlFlowPass());
+        boolean changed;
+        do {
+            changed = false;
+            for (OptimizationPass pass : passes) {
+                changed |= pass.run(ir);
+            }
+        } while (changed);
         return IRPrinter.print(ir);
     }
 
